@@ -623,13 +623,23 @@ func TestReviewedDSForms(t *testing.T) {
 
 func TestQueuedExportRetainsArtifact(t *testing.T) {
 	const pending = `<form name="main_form" method="post" action=""><p><b>The requested file is temporarily not available.</b><br>Don't worry, it's added to the queue.</p></form>`
-	for _, at := range []int{1, 2, 3} {
-		t.Run(fmt.Sprint(at), func(t *testing.T) {
+	const alreadyQueued = `<form name="main_form"><p>The file has already been added to the queue and is temporarily not available.</p><p>Position in the queue: 1</p></form>`
+	for _, scenario := range []struct {
+		name string
+		at   int
+		page string
+	}{
+		{"selection", 1, pending},
+		{"prepare", 2, pending},
+		{"manager", 3, pending},
+		{"prepare already queued", 2, alreadyQueued},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			step := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				step++
-				if step == at {
-					io.WriteString(w, pending)
+				if step == scenario.at {
+					io.WriteString(w, scenario.page)
 					return
 				}
 				if step == 1 {
@@ -655,7 +665,7 @@ func TestQueuedExportRetainsArtifact(t *testing.T) {
 			}
 			a := newAdapter(server.URL, server.Client().Transport, 0)
 			r, err := a.Acquire(context.Background(), "no-intro/snes/standard", catalog(), filepath.Join(t.TempDir(), "input"))
-			if err != nil || r.Code != "upstream_pending" || r.Attempt.Path != nil || step != at || r.Attempt.RetryAt != nil {
+			if err != nil || r.Code != "upstream_pending" || r.Attempt.Path != nil || step != scenario.at || r.Attempt.RetryAt != nil {
 				t.Fatal(r.Code, err, step)
 			}
 			after, err := publisher.Publish(state, []publisher.Attempt{r.Attempt}, "https://example.invalid/", publisher.Options{})
@@ -673,5 +683,8 @@ func TestQueuedExportRetainsArtifact(t *testing.T) {
 	}
 	if exportPending([]byte(`<form name="main_form">The requested file is temporarily not available.</form>`)) {
 		t.Fatal("partial notice accepted")
+	}
+	if exportPending([]byte(strings.Replace(alreadyQueued, "Position in the queue:", "Export status:", 1))) {
+		t.Fatal("partial already queued notice accepted")
 	}
 }
