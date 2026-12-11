@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -45,6 +46,13 @@ func TestRecoverPublisherRequiresAnExactVerifiedCheckpoint(t *testing.T) {
 		Version: 7, Repository: "example/data", Commit: commit, IndexHash: publisher.Hash(read(t, files[0])),
 		VerifiedAt: deployed.Add(time.Minute),
 	}
+	datPath := filepath.Join(repo, "synthetic/console/standard.dat")
+	if err = os.WriteFile(datPath, append(read(t, datPath), '\n'), 0644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, repo, "add", "--", "*.dat")
+	git(t, repo, "commit", "-m", "acquisition with failed deployment")
+	unpublished := git(t, repo, "rev-parse", "HEAD")
 	client := func(corrupt string) *http.Client {
 		return &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Host == "raw.githubusercontent.com" && corrupt != "dat" {
@@ -77,8 +85,23 @@ func TestRecoverPublisherRequiresAnExactVerifiedCheckpoint(t *testing.T) {
 		t.Fatal("recovery must not allow publication at the same version")
 	}
 	opt.Version++
-	if _, err = StageGit(opt, checkpoint.Repository, commit); err != nil {
+	opt.RetainDefinitions = true
+	if _, err = StageGit(opt, checkpoint.Repository, commit); err == nil {
+		t.Fatal("retained definitions must not be combined with replacements")
+	}
+	opt.Definitions = nil
+	idx, err := StageGit(opt, checkpoint.Repository, checkpoint.Commit)
+	if err != nil {
 		t.Fatal("recovered state could not stage the next version", err)
+	}
+	if !reflect.DeepEqual(idx.Definitions, registry) {
+		t.Fatal("recovered publication lost its catalog definitions")
+	}
+	if err = VerifyDownloads(idx, dataClient(repo)); err != nil {
+		t.Fatal("recovery must reference the checkpoint DAT, even after another commit", err)
+	}
+	if head := git(t, repo, "rev-parse", "HEAD"); head != unpublished {
+		t.Fatal("recovery altered unpublished data")
 	}
 	for _, scenario := range []struct {
 		name, corrupt string

@@ -242,8 +242,11 @@ catalog is not invented. Keep ordinary metadata publication enabled while
 pausing acquisition. Previously public DATs remain in Git history.
 
 Failures during restoration, signing, data push, public hash verification, or
-Pages deployment are visible Actions failures. A data commit made before a
-later failure is harmless: retry exports the same bytes and reuses that commit.
+Pages deployment are visible Actions failures. DAT commits can precede a
+failed deployment. Ordinary acquisition can reuse unchanged DATs on retry.
+The Pages workflow gives the artifact listing a minute to catch up after
+upload and names the artifact for the workflow attempt. This mitigates the
+[artifact visibility delay in deploy-pages](https://github.com/actions/deploy-pages/issues/451).
 Pages never advances before public documents are verified. Metadata versions
 advance by one from the authenticated restored version. A new independent
 publication starts at 1. Moving repositories or rerunning a failed job therefore
@@ -267,11 +270,12 @@ and migration unset.
 
 Recovery authenticates the deployed metadata chain as of the checkpoint time,
 requires a currently unexpired root, and checks the exact index and immutable
-data files. It refuses recovery if the data branch's DAT files differ from the
-checkpoint commit. It skips acquisition and signs the recovered catalog at a
-higher version using the current clock. The workflow verifies that version
-through the normal freshness checks after deployment. Scheduled runs and
-consumer reads continue to use current-time verification.
+data files. It signs the checkpoint's catalog and definitions at a higher
+version using the current clock and the checkpoint's original DAT commit.
+Recovery leaves the data branch untouched, including any DAT commits made by
+an acquisition whose deployment failed. It verifies the immutable files
+before deploying and uses the normal freshness checks afterward. Scheduled
+runs and consumer reads use current-time verification.
 
 ### DAT-o-MATIC terms approval
 

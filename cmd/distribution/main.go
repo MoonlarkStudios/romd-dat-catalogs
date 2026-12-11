@@ -73,6 +73,7 @@ func run(args []string) error {
 		out := fs.String("out", "staged", "new staging directory")
 		release := fs.String("release-base", "", "immutable release asset base URL")
 		registryPath := fs.String("definitions", "", "reviewed definitions directory (Git publication)")
+		retainDefinitions := fs.Bool("retain-definitions", false, "reuse the definitions restored from a signed publication (Git publication)")
 		repository := fs.String("data-repository", "", "GitHub owner/repo containing complete DATs")
 		commit := fs.String("data-commit", "", "full pushed data commit SHA")
 		version := fs.Int64("version", 0, "monotonic metadata version")
@@ -84,10 +85,11 @@ func run(args []string) error {
 			return e
 		}
 		opt := distribution.StageOptions{State: *state, TrustDir: *trust, Output: *out, ReleaseBase: *release, Keys: k, Version: *version, Now: time.Now().UTC()}
+		if (*registryPath != "" || *retainDefinitions) && (*repository == "" || *release != "") {
+			return errors.New("definitions require Git publication")
+		}
+		opt.RetainDefinitions = *retainDefinitions
 		if *registryPath != "" {
-			if *repository == "" || *release != "" {
-				return errors.New("definitions require Git publication")
-			}
 			opt.Definitions, e = definitions.LoadSource(*registryPath)
 			if e != nil {
 				return e

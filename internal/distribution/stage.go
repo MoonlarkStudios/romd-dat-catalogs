@@ -39,6 +39,7 @@ type Index struct {
 }
 type StageOptions struct {
 	Definitions                          *definitions.Registry
+	RetainDefinitions                    bool
 	State, TrustDir, Output, ReleaseBase string
 	Keys                                 Keys
 	Version                              int64
