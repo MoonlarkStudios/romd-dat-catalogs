@@ -15,6 +15,10 @@ on:
         description: Existing signed site to restore for the first data-repo deployment only
         type: string
         default: ''
+      renewal:
+        description: 'off for normal publication, if-due for the scheduled check, now for early manual renewal'
+        type: string
+        default: 'off'
       recovery_checkpoint:
         description: Manually verified checkpoint containing version, data commit, index SHA-256 and verification time
         type: string
@@ -44,6 +48,7 @@ jobs:
       contents: write
       pages: read
     outputs:
+      skip: ${{ steps.restore.outputs.skip }}
       site: ${{ steps.pages.outputs.base_url }}
       version: ${{ steps.stage.outputs.version }}
       commit: ${{ steps.stage.outputs.commit }}
@@ -75,9 +80,39 @@ jobs:
           BOOTSTRAP: ${{ inputs.bootstrap }}
           MIGRATION_SITE: ${{ inputs.migration_site }}
           RECOVERY_CHECKPOINT: ${{ inputs.recovery_checkpoint }}
+          RENEWAL: ${{ inputs.renewal }}
           DATA_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [ "$RENEWAL" != off ]; then
+            test "$BOOTSTRAP" = false
+            test -z "$MIGRATION_SITE"
+            test -z "$RECOVERY_CHECKPOINT"
+            args=()
+            case "$RENEWAL" in
+              if-due) ;;
+              now)
+                test "$GITHUB_EVENT_NAME" = workflow_dispatch
+                args+=(--immediate)
+                ;;
+              *) echo '::error::Unknown metadata renewal mode'; exit 1 ;;
+            esac
+            GODEBUG=http2client=0 ./bin/distribution prepare-renewal --site "$SITE" --root trust/1.root.json \
+              --state output --data-repository "$DATA_REPOSITORY" "${args[@]}" > renewal.json
+            jq -er '"Publication \(.version) expires \(.expires). Renewal required: \(.renew)."' renewal.json | tee -a "$GITHUB_STEP_SUMMARY"
+            if jq -e '.renew == false' renewal.json >/dev/null; then
+              echo 'skip=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            jq -e '.renew == true' renewal.json >/dev/null
+            commit=$(jq -er '.commit' renewal.json)
+            printf 'retained_commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+            if [ "$RENEWAL" = if-due ]; then
+              echo '::warning::Daily acquisition missed its renewal window. Check the last provider publication.'
+            fi
+            echo '::notice::Renewing metadata only. No provider refresh or change to DAT success times.'
+            exit 0
+          fi
           if [ -n "$RECOVERY_CHECKPOINT" ]; then
             test "$GITHUB_EVENT_NAME" = workflow_dispatch
             test "$BOOTSTRAP" = false
@@ -87,7 +122,7 @@ jobs:
             test -z "$extra"
             GODEBUG=http2client=0 ./bin/distribution recover-publisher --site "$SITE" --root trust/1.root.json --state output \
               --version "$version" --data-repository "$DATA_REPOSITORY" --data-commit "$commit" --index-sha256 "$digest" --verified-at "$verified_at"
-            printf 'checkpoint_commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+            printf 'retained_commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           for attempt in 1 2 3 4 5 6; do
@@ -100,10 +135,10 @@ jobs:
           done
           exit 1
       - name: Publish synthetic local candidate
-        if: inputs.recovery_checkpoint == ''
+        if: inputs.renewal == 'off' && inputs.recovery_checkpoint == ''
         run: ./bin/publisher --output output fixtures/manifest.json
       - name: Acquire enabled catalogs with shared provider pacing
-        if: inputs.recovery_checkpoint == ''
+        if: inputs.renewal == 'off' && inputs.recovery_checkpoint == ''
         env:
           GC_ENABLED: ${{ vars.REDUMP_GC_PUBLISH_ENABLED }}
           PS2_ENABLED: ${{ vars.REDUMP_PS2_PUBLISH_ENABLED }}
@@ -184,7 +219,7 @@ jobs:
             printf '\n### DAT-o-MATIC terms review needed\n\nCompare the [current upstream terms](https://datomatic.no-intro.org/terms.html) with the approved digest in NOINTRO_APPROVED_TERMS_SHA256. See the acquisition diagnostics for the specific outcome.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Check out data repository
-        if: inputs.recovery_checkpoint == ''
+        if: inputs.renewal == 'off' && inputs.recovery_checkpoint == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
@@ -192,7 +227,7 @@ jobs:
           fetch-depth: 0
       - name: Commit changed documents
         id: data
-        if: inputs.recovery_checkpoint == ''
+        if: inputs.renewal == 'off' && inputs.recovery_checkpoint == ''
         run: |
           set -euo pipefail
           ./bin/distribution export-data --state output --out data
@@ -206,12 +241,14 @@ jobs:
           printf 'commit=%s\n' "$(git -C data rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           git -C data count-objects -vH >> "$GITHUB_STEP_SUMMARY"
       - name: Stage and sign
+        if: steps.restore.outputs.skip != 'true'
         id: stage
         env:
           TUF_ONLINE_KEYS: ${{ secrets.TUF_ONLINE_KEYS }}
+          RENEWAL: ${{ inputs.renewal }}
           DATA_REPOSITORY: ${{ github.repository }}
-          CHECKPOINT_COMMIT: ${{ steps.restore.outputs.checkpoint_commit }}
-          DATA_COMMIT: ${{ steps.restore.outputs.checkpoint_commit || steps.data.outputs.commit }}
+          RETAINED_COMMIT: ${{ steps.restore.outputs.retained_commit }}
+          DATA_COMMIT: ${{ steps.restore.outputs.retained_commit || steps.data.outputs.commit }}
         run: |
           set -euo pipefail
           test -n "$TUF_ONLINE_KEYS"
@@ -221,20 +258,35 @@ jobs:
           fi
           version=$((previous + 1))
           test "$version" -gt "$previous"
+          if [ "$RENEWAL" != off ]; then
+            test "$previous" = "$(jq -er '.version' renewal.json)"
+            expires=$(jq -er '.expires' renewal.json)
+            test "$(date -u +%s)" -lt "$(date -ud "$expires" +%s)"
+          fi
           keyfile="$RUNNER_TEMP/tuf-online.json"
           umask 077
           printf '%s' "$TUF_ONLINE_KEYS" > "$keyfile"
           trap 'rm -f "$keyfile"' EXIT
           definitions=(--definitions definitions)
-          if [ -n "$CHECKPOINT_COMMIT" ]; then
+          if [ -n "$RETAINED_COMMIT" ]; then
             definitions=(--retain-definitions)
           fi
           ./bin/distribution stage --keys "$keyfile" --trust trust --state output --out staged --version "$version" --data-repository "$DATA_REPOSITORY" --data-commit "$DATA_COMMIT" "${definitions[@]}"
           digest=$(jq -er '.signed.targets["catalog.json"].hashes.sha256' "staged/site/metadata/$version.targets.json")
+          if [ "$RENEWAL" != off ]; then
+            expected=$(jq -er '.nextIndexSha256' renewal.json)
+            feed=$(jq -er '.signed.targets["feed.xml"].hashes.sha256' .client-cache/metadata/targets.json)
+            if [[ "$digest" != "$expected" || "$feed" != "$(sha256sum staged/site/feed.xml | cut -d ' ' -f1)" ]]; then
+              echo '::error::Metadata renewal would change the catalog or feed.'
+              exit 1
+            fi
+          fi
           printf 'version=%s\ncommit=%s\ndigest=%s\n' "$version" "$DATA_COMMIT" "$digest" >> "$GITHUB_OUTPUT"
       - name: Verify public asset availability and hashes
+        if: steps.restore.outputs.skip != 'true'
         run: ./bin/distribution verify-assets --index staged/index.json
       - name: Upload verified Pages deployment
+        if: steps.restore.outputs.skip != 'true'
         id: upload
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
@@ -244,6 +296,7 @@ jobs:
 
   deploy:
     needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:

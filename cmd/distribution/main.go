@@ -18,7 +18,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("commands: init, rotate, stage, restore, recover-publisher, verify-assets, candidate, catalogs, monitor, export-data, validate-definitions")
+		return errors.New("commands: init, rotate, stage, restore, prepare-renewal, recover-publisher, verify-assets, candidate, catalogs, monitor, export-data, validate-definitions")
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -145,6 +145,29 @@ func run(args []string) error {
 			return errors.New("deployed publication version does not match expected version")
 		}
 		return distribution.RestorePublication(index, *state, nil)
+	case "prepare-renewal":
+		root := fs.String("root", "trust/1.root.json", "independently pinned public root")
+		site := fs.String("site", "", "existing HTTPS publishing site")
+		cache := fs.String("cache", ".client-cache", "TUF verification cache")
+		state := fs.String("state", "output", "new publisher state directory when renewal is due")
+		repository := fs.String("data-repository", "", "repository of the published DATs")
+		immediate := fs.Bool("immediate", false, "renew early while metadata is valid")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *cache == "" || *state == "" || *repository == "" || !strings.HasPrefix(*site, "https://") {
+			return errors.New("renewal requires an existing HTTPS site, repository, cache and new state directory")
+		}
+		b, err := os.ReadFile(*root)
+		if err != nil {
+			return err
+		}
+		plan, err := distribution.PrepareRenewal(b, strings.TrimRight(*site, "/"), *cache, *state, *repository, *immediate,
+			distribution.NewMirrorClient(30*time.Second), distribution.NewMirrorClient(60*time.Second))
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(plan)
 	case "recover-publisher":
 		root := fs.String("root", "trust/1.root.json", "independently pinned public root")
 		site := fs.String("site", "", "existing HTTPS publishing site")

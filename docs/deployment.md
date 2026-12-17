@@ -193,6 +193,30 @@ a precise GitHub quota reading. Also inspect current document sizes and actual
 change frequency before broader coverage. No cleanup engine, bounded history,
 or incremental patch format is introduced. Issue #12 tracks growth measurement.
 
+## Metadata renewal
+
+The data caller runs normal acquisition once a day. A separate four-hour
+schedule invokes the same serialized publisher with `renewal=if-due`.
+Both schedules respect `DAT_PUBLISH_ENABLED`. The check uses the currently
+trusted timestamp and signed directory. With more than 18 hours left it exits
+before downloading DATs, signing or deploying. That window allows another
+four-hour check before the 12-hour monitor warning.
+
+When renewal is due, the publisher restores and checks the DATs from the
+single immutable Git commit named by the signed index. It skips the providers,
+synthetic updates, data checkout and push. It retains definitions, provider
+health and check times, change events and URLs. The workflow requires the
+next index to differ only by its publication version and the RSS digest to
+stay the same. It checks the public assets and deployed version through the
+normal verification path. A scheduled renewal warns that daily publication
+is delayed. Investigate the last acquisition even if signatures renewed.
+
+For a manual check, dispatch the data workflow with `renewal=if-due`.
+Select `now` to rehearse an early renewal with still-valid metadata. Leave
+bootstrap, migration and checkpoint inputs empty or disabled. Neither mode
+accepts expired metadata. Follow [checkpoint recovery](#publication-failure-and-pause)
+after expiry. Select `off` for regular acquisition or checkpoint recovery.
+
 ## Independent mirror monitoring
 
 [Verify public DAT mirror](../.github/workflows/monitor.yml) runs in the tooling
@@ -200,8 +224,8 @@ repository every three hours and on manual dispatch. It has read-only access
 and uses the same signed reader described below. Each runner starts with a
 fresh cache and confirms a transient failure after 30 seconds in that cache.
 A failed workflow alerts through GitHub Actions notifications. On a 12-hour
-expiry warning, check the latest data publication immediately. If the site
-still verifies, start a normal publication before the deadline.
+expiry warning, inspect both acquisition and renewal runs. If the site still
+verifies, dispatch `renewal=if-due` before the deadline.
 
 Both workflows depend on GitHub scheduling. To cover an Actions outage, run
 the signed reader's `monitor` command on an always-on host with a scheduler
