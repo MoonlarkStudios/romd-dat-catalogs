@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -30,9 +31,16 @@ const requestGap = 5 * time.Second
 func exportPending(raw []byte) bool {
 	for _, f := range forms.FindAllStringSubmatch(string(raw), -1) {
 		a, err := attrs(f[1])
-		if err == nil && a["name"] == "main_form" &&
-			strings.Contains(f[2], "The requested file is temporarily not available.") &&
-			strings.Contains(f[2], "it's added to the queue.") {
+		if err != nil || a["name"] != "main_form" {
+			continue
+		}
+		notice := strings.Join(strings.Fields(html.UnescapeString(f[2])), " ")
+		if strings.Contains(notice, "The requested file is temporarily not available.") &&
+			strings.Contains(notice, "it's added to the queue.") {
+			return true
+		}
+		if strings.Contains(notice, "The file has already been added to the queue and is temporarily not available.") &&
+			strings.Contains(notice, "Position in the queue:") {
 			return true
 		}
 	}

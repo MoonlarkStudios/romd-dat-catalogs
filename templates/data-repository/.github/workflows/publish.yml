@@ -19,6 +19,7 @@ on:
     - cron: '37 4 * * *'
 
 permissions:
+  actions: read
   contents: write
   pages: write
   id-token: write
@@ -26,9 +27,9 @@ permissions:
 jobs:
   publish:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.DAT_PUBLISH_ENABLED == 'true')
-    uses: MoonlarkStudios/romd-dat-catalogs/.github/workflows/publish-synthetic.yml@249ac9dd0bb25fd9ba2faf9eb9795ab963a16226
+    uses: MoonlarkStudios/romd-dat-catalogs/.github/workflows/publish-synthetic.yml@44cfa7a62ef7b0ea3a10c7176a57fba56beff439
     with:
-      tooling_ref: '249ac9dd0bb25fd9ba2faf9eb9795ab963a16226'
+      tooling_ref: '44cfa7a62ef7b0ea3a10c7176a57fba56beff439'
       bootstrap: ${{ inputs.bootstrap || false }}
       migration_site: ${{ inputs.migration_site || '' }}
       recovery_checkpoint: ${{ inputs.recovery_checkpoint || '' }}

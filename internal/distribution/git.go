@@ -86,6 +86,12 @@ func StageGit(opt StageOptions, repository, commit string) (Index, error) {
 	if loadErr != nil && !errors.Is(loadErr, os.ErrNotExist) {
 		return result, loadErr
 	}
+	if opt.RetainDefinitions {
+		if previous == nil || opt.Definitions != nil {
+			return result, errors.New("retaining definitions requires restored definitions and no replacement")
+		}
+		opt.Definitions = previous
+	}
 	if opt.Definitions == nil && previous != nil {
 		return result, errors.New("cannot remove published definitions")
 	}

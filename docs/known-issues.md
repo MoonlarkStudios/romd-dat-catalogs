@@ -41,11 +41,11 @@ The old adapter classified the missing controls as `form_changed` (or a failed
 preparation as `prepare_failed`), which did not distinguish provider availability
 from actual form-contract drift.
 
-Change: the reviewed queue notice now produces `upstream_pending` at selection,
-preparation and manager stages. Synthetic tests cover each stage, no extra
-requests, no candidate output, and last-artifact/event retention. Unrelated forms
-and partial notices do not match. No retry deadline is invented, no validation is
-relaxed, and no automatic retry loop is added.
+The provider also returns an already-queued notice with a queue position when
+the same export is requested again. Both reviewed notices produce `upstream_pending` at
+selection, preparation and manager stages. Synthetic tests cover each stage and
+verify that the adapter stops requesting the queued export and retains the last
+artifact and event. Matching requires both parts of a notice in the main form.
 
 Agent guidance: inspect the provider response before declaring a parser change.
 Do not weaken form checks or repeatedly retry an export that is queued upstream.

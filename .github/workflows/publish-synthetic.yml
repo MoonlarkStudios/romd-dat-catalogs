@@ -31,28 +31,35 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  prepare:
     if: github.ref == 'refs/heads/main' && github.repository != 'MoonlarkStudios/romd-dat-catalogs'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Up to 32 sequential catalogs, each with a two-minute provider deadline.
+    # Reserve additional time for restore, signing and public DAT verification.
+    timeout-minutes: 80
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      deployment: false
     permissions:
       contents: write
-      pages: write
-      id-token: write
+      pages: read
+    outputs:
+      site: ${{ steps.pages.outputs.base_url }}
+      version: ${{ steps.stage.outputs.version }}
+      commit: ${{ steps.stage.outputs.commit }}
+      digest: ${{ steps.stage.outputs.digest }}
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
     steps:
       - name: Validate tooling pin
         env:
           TOOLING_REF: ${{ inputs.tooling_ref }}
         run: '[[ "$TOOLING_REF" =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: MoonlarkStudios/romd-dat-catalogs
           ref: ${{ inputs.tooling_ref }}
           persist-credentials: false
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db # v3
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           version: '2026.8.8'
           cache: false
@@ -60,8 +67,9 @@ jobs:
       - run: ./bin/distribution validate-definitions --definitions definitions
       - name: Configure Pages
         id: pages
-        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - name: Restore authenticated prior state
+        id: restore
         env:
           SITE: ${{ steps.pages.outputs.base_url }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
@@ -79,6 +87,7 @@ jobs:
             test -z "$extra"
             GODEBUG=http2client=0 ./bin/distribution recover-publisher --site "$SITE" --root trust/1.root.json --state output \
               --version "$version" --data-repository "$DATA_REPOSITORY" --data-commit "$commit" --index-sha256 "$digest" --verified-at "$verified_at"
+            printf 'checkpoint_commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           for attempt in 1 2 3 4 5 6; do
@@ -159,11 +168,7 @@ jobs:
           select_catalog no-intro/32x/standard "$SEGA32X_ENABLED"
           select_catalog no-intro/nds/standard "$NDS_ENABLED"
           select_catalog no-intro/3ds/standard "$N3DS_ENABLED"
-          if ! ./bin/publisher "${args[@]}" > publication-summary.json 2> publication-diagnostics.log; then
-            cat publication-diagnostics.log >&2
-            exit 1
-          fi
-          cat publication-diagnostics.log >&2
+          ./bin/publisher "${args[@]}" 2>&1 > publication-summary.json | tee publication-diagnostics.log >&2
           {
             printf '### Catalog acquisition result\n\n'
             jq -r '"\(.catalogs - .failed)/\(.catalogs) catalogs healthy. \(.failed) refreshes unavailable.\n", (.details | to_entries[] | select(.value.health != "healthy") | "- \(.key): refresh unavailable; " + (if .value.artifact then "last verified artifact retained" else "no artifact available" end))' publication-summary.json
@@ -179,22 +184,17 @@ jobs:
             printf '\n### DAT-o-MATIC terms review needed\n\nCompare the [current upstream terms](https://datomatic.no-intro.org/terms.html) with the approved digest in NOINTRO_APPROVED_TERMS_SHA256. See the acquisition diagnostics for the specific outcome.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Check out data repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: inputs.recovery_checkpoint == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           path: data
           fetch-depth: 0
       - name: Commit changed documents
         id: data
-        env:
-          RECOVERY_CHECKPOINT: ${{ inputs.recovery_checkpoint }}
+        if: inputs.recovery_checkpoint == ''
         run: |
           set -euo pipefail
-          if [ -n "$RECOVERY_CHECKPOINT" ]; then
-            read -r _ commit _ _ <<< "$RECOVERY_CHECKPOINT"
-            git -C data merge-base --is-ancestor "$commit" HEAD
-            git -C data diff --quiet "$commit" HEAD -- '*.dat'
-          fi
           ./bin/distribution export-data --state output --out data
           git -C data config user.name 'ROMD catalog publisher'
           git -C data config user.email 'catalog-publisher@users.noreply.github.com'
@@ -210,7 +210,8 @@ jobs:
         env:
           TUF_ONLINE_KEYS: ${{ secrets.TUF_ONLINE_KEYS }}
           DATA_REPOSITORY: ${{ github.repository }}
-          DATA_COMMIT: ${{ steps.data.outputs.commit }}
+          CHECKPOINT_COMMIT: ${{ steps.restore.outputs.checkpoint_commit }}
+          DATA_COMMIT: ${{ steps.restore.outputs.checkpoint_commit || steps.data.outputs.commit }}
         run: |
           set -euo pipefail
           test -n "$TUF_ONLINE_KEYS"
@@ -224,32 +225,76 @@ jobs:
           umask 077
           printf '%s' "$TUF_ONLINE_KEYS" > "$keyfile"
           trap 'rm -f "$keyfile"' EXIT
-          ./bin/distribution stage --keys "$keyfile" --trust trust --state output --out staged --version "$version" --data-repository "$DATA_REPOSITORY" --data-commit "$DATA_COMMIT" --definitions definitions
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          definitions=(--definitions definitions)
+          if [ -n "$CHECKPOINT_COMMIT" ]; then
+            definitions=(--retain-definitions)
+          fi
+          ./bin/distribution stage --keys "$keyfile" --trust trust --state output --out staged --version "$version" --data-repository "$DATA_REPOSITORY" --data-commit "$DATA_COMMIT" "${definitions[@]}"
+          digest=$(jq -er '.signed.targets["catalog.json"].hashes.sha256' "staged/site/metadata/$version.targets.json")
+          printf 'version=%s\ncommit=%s\ndigest=%s\n' "$version" "$DATA_COMMIT" "$digest" >> "$GITHUB_OUTPUT"
       - name: Verify public asset availability and hashes
         run: ./bin/distribution verify-assets --index staged/index.json
       - name: Upload verified Pages deployment
-        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        id: upload
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: staged/site
+          name: github-pages-${{ github.run_attempt }}
           retention-days: 1
+
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: MoonlarkStudios/romd-dat-catalogs
+          ref: ${{ inputs.tooling_ref }}
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: '2026.8.8'
+          cache: false
+      - name: Build the pinned verifier
+        run: mise exec -- go build -trimpath -o bin/distribution ./cmd/distribution
+      - name: Wait for this attempt's Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
+        run: bash scripts/wait-for-pages.sh
       - name: Advance public metadata and RSS
         id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
       - name: Verify deployed signature chain and restore
         env:
-          SITE: ${{ steps.pages.outputs.base_url }}
-          VERSION: ${{ steps.stage.outputs.version }}
-          DATA_COMMIT: ${{ steps.data.outputs.commit }}
+          SITE: ${{ needs.prepare.outputs.site }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DATA_COMMIT: ${{ needs.prepare.outputs.commit }}
+          EXPECTED_DIGEST: ${{ needs.prepare.outputs.digest }}
         run: |
           set -euo pipefail
           for attempt in 1 2 3 4 5 6; do
             transport=''
             if [ "$attempt" -gt 1 ]; then transport='http2client=0'; fi
             if GODEBUG="$transport" ./bin/distribution restore --site "$SITE" --root trust/1.root.json --cache .verification-cache --state verified-output --expected-version "$VERSION"; then
-              digest=$(jq -er '.signed.targets["catalog.json"].hashes.sha256' "staged/site/metadata/$VERSION.targets.json")
+              digest=$(jq -er '.signed.targets["catalog.json"].hashes.sha256' .verification-cache/metadata/targets.json)
+              if [[ "$digest" != "$EXPECTED_DIGEST" ]]; then
+                echo '::error::Deployed signed index differs from the staged catalog.'
+                exit 1
+              fi
               printf '\n### Verified publication checkpoint\n\n    %s %s %s %s\n' \
-                "$VERSION" "$DATA_COMMIT" "$digest" "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_STEP_SUMMARY"
+                "$VERSION" "$DATA_COMMIT" "$digest" "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             if [ "$attempt" -lt 6 ]; then sleep 5; fi

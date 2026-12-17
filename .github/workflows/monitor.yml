@@ -1,0 +1,48 @@
+name: Verify public DAT mirror
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 */3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dat-mirror-monitor
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'MoonlarkStudios/romd-dat-catalogs' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: '2026.8.8'
+          cache: false
+      - name: Build signed reader
+        run: mise exec -- go build -trimpath -o bin/distribution ./cmd/distribution
+      - name: Verify directory, Genesis and timestamp lifetime
+        run: |
+          set -euo pipefail
+          # Runners are ephemeral. Confirm transient failures in the same cache.
+          for attempt in 1 2; do
+            if ! ./bin/distribution monitor --root trust/1.root.json \
+              --site https://moonlarkstudios.github.io/romd-dat-data \
+              --cache "$RUNNER_TEMP/mirror" --catalog no-intro/genesis/standard \
+              --name 'Sega - Mega Drive - Genesis' | tee report.json; then
+              echo '::error::Check the DAT data publisher and the signed timestamp before retrying. See docs/deployment.md.'
+              exit 1
+            fi
+            if jq -e '.verified == true and .alert == null' report.json >/dev/null; then
+              jq -r '"Verified publication \(.lastVerifiedPublication.version). Timestamp expires \(.lastVerifiedPublication.expires). Genesis refresh is \(.upstreamHealth)."' report.json >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$attempt" -eq 1 ]; then sleep 30; fi
+          done
+          exit 1
