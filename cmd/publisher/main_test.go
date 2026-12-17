@@ -230,9 +230,10 @@ func TestNoIntroSelectionPauseAndRetry(t *testing.T) {
 }
 
 type batchNoIntro struct {
-	ids   []string
-	retry string
-	crash bool
+	timeoutID string
+	ids       []string
+	retry     string
+	crash     bool
 }
 
 func (a *batchNoIntro) Acquire(_ context.Context, id string, c definitions.Catalog, stage string) (nointro.Result, error) {
@@ -241,7 +242,10 @@ func (a *batchNoIntro) Acquire(_ context.Context, id string, c definitions.Catal
 		return nointro.Result{}, fmt.Errorf("staging unavailable")
 	}
 	result := nointro.Result{Attempt: publisher.Attempt{CatalogID: id, ExpectedName: c.ExpectedName, SourceURL: sourceURL(c)}}
-	if a.retry != "" {
+	if id == a.timeoutID {
+		failure := "catalog_timeout"
+		result.Attempt.Failure = &failure
+	} else if a.retry != "" {
 		failure := "provider_backoff"
 		result.Attempt.Failure = &failure
 		result.Attempt.RetryAt = &a.retry
@@ -462,5 +466,37 @@ func TestCombinedSelectionLimitBeforeNetwork(t *testing.T) {
 	err := runWithAdapters(args, &out, &out, redumpAdapter, noIntro)
 	if err == nil || !strings.Contains(err.Error(), "at most 32 catalog selections") || redumpAdapter.calls != 0 || noIntro.calls != 0 {
 		t.Fatal("selection bound not enforced before I/O", err)
+	}
+}
+
+func TestBatchRetainsTimedOutCatalogAndRefreshesNext(t *testing.T) {
+	const first, second = "no-intro/gb/standard", "no-intro/gbc/standard"
+	root := filepath.Join(t.TempDir(), "state")
+	args := []string{"--output", root, "--definitions", batchDefinitions(t), "--catalog", first}
+	var out, diagnostics bytes.Buffer
+	if err := runWithAdapters(args, &out, &diagnostics, &captureAcquirer{}, &batchNoIntro{}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := publisher.LoadSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	adapter := &batchNoIntro{timeoutID: first}
+	if err := runWithAdapters(append(args, "--catalog", second), &out, &diagnostics, &captureAcquirer{}, adapter); err != nil {
+		t.Fatal(err)
+	}
+	after, err := publisher.LoadSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, retained, next := before.Catalogs[first], after.Catalogs[first], after.Catalogs[second]
+	if retained.Health != "failed" || retained.Artifact == nil || *retained.Artifact != *old.Artifact ||
+		*retained.LastSuccessfulCheck != *old.LastSuccessfulCheck || *retained.LastChanged != *old.LastChanged ||
+		retained.RetryAt != nil || next.Health != "healthy" || next.Artifact == nil {
+		t.Fatal("timeout failed to retain the previous DAT or blocked the next catalog")
+	}
+	if !strings.Contains(diagnostics.String(), first+": catalog_timeout") || !strings.Contains(out.String(), `"failed":1`) {
+		t.Fatal("timeout missing from batch reporting")
 	}
 }

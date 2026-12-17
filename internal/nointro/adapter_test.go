@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/definitions"
@@ -224,8 +226,8 @@ func TestBoundsCancellationAndBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	a.next = time.Now().Add(time.Second)
-	if r, err := a.Acquire(ctx, "no-intro/snes/standard", catalog(), filepath.Join(t.TempDir(), "stage")); err == nil && r.Attempt.Failure == nil {
-		t.Fatal("cancellation ignored")
+	if r, err := a.Acquire(ctx, "no-intro/snes/standard", catalog(), filepath.Join(t.TempDir(), "stage")); !errors.Is(err, context.Canceled) || r.Attempt.Path != nil {
+		t.Fatal("caller cancellation must stop acquisition", err)
 	}
 	for _, value := range []string{"999999999999999999999999999999", "86400", time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), "invalid"} {
 		if !retryAt(value, time.Now()).After(time.Now()) {
@@ -687,4 +689,57 @@ func TestQueuedExportRetainsArtifact(t *testing.T) {
 	if exportPending([]byte(strings.Replace(alreadyQueued, "Position in the queue:", "Export status:", 1))) {
 		t.Fatal("partial already queued notice accepted")
 	}
+}
+
+type unavailableTransport struct{ requests int }
+
+func (tr *unavailableTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	tr.requests++
+	return nil, io.ErrUnexpectedEOF
+}
+
+func TestCatalogDeadlineDuringRetry(t *testing.T) {
+	for _, external := range []bool{false, true} {
+		t.Run(fmt.Sprintf("callerDeadline=%t", external), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// The second backoff crosses the adapter deadline in virtual time.
+				tr := &unavailableTransport{}
+				a := newAdapter("https://example.invalid", tr, 45*time.Second)
+				budget := 3 * time.Minute
+				if external {
+					budget = time.Minute
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), budget)
+				defer cancel()
+				const id = "no-intro/snes/standard"
+				start := time.Now()
+				r, err := a.Acquire(ctx, id, catalog(), filepath.Join(t.TempDir(), "stage"))
+				if tr.requests != 2 || len(r.Diagnostics) != 2 || r.Attempt.Path != nil {
+					t.Fatalf("unexpected retry or partial candidate: %+v", r)
+				}
+				if external {
+					if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != budget {
+						t.Fatal("caller deadline was swallowed", err)
+					}
+					return
+				}
+				if err != nil || time.Since(start) != 2*time.Minute || r.Attempt.CatalogID != id ||
+					r.Attempt.Failure == nil || *r.Attempt.Failure != "catalog_timeout" || r.Attempt.RetryAt != nil {
+					t.Fatalf("expected a single catalog failure: %+v, %v", r, err)
+				}
+			})
+		})
+	}
+}
+
+func TestCatalogDeadlineWhileWaitingForAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := &unavailableTransport{}
+		a := newAdapter("https://example.invalid", tr, requestGap)
+		a.gate <- struct{}{}
+		r, err := a.Acquire(context.Background(), "no-intro/snes/standard", catalog(), filepath.Join(t.TempDir(), "stage"))
+		if err != nil || r.Code != "catalog_timeout" || r.Attempt.Failure == nil || tr.requests != 0 {
+			t.Fatalf("admission deadline did not isolate the catalog: %+v, %v", r, err)
+		}
+	})
 }

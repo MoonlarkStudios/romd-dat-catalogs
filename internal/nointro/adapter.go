@@ -114,8 +114,8 @@ func newAdapter(origin string, transport http.RoundTripper, gap time.Duration) *
 // Acquire makes at most three attempts within one two-minute deadline. Only
 // transport failures and unexpected preparation responses are retried. Queued
 // exports, provider cooldowns, form drift and invalid documents fail immediately.
-func (a *Adapter) Acquire(ctx context.Context, id string, c definitions.Catalog, stage string) (Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+func (a *Adapter) Acquire(parent context.Context, id string, c definitions.Catalog, stage string) (Result, error) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	if err := os.Mkdir(stage, 0700); err != nil {
 		return Result{}, err
@@ -128,7 +128,13 @@ func (a *Adapter) Acquire(ctx context.Context, id string, c definitions.Catalog,
 		}
 		diagnostics = append(diagnostics, result.Diagnostics...)
 		result.Diagnostics = diagnostics
-		if err != nil || attempt == 3 || ctx.Err() != nil ||
+		if err != nil && err != ctx.Err() {
+			return result, err
+		}
+		if ctx.Err() != nil {
+			return result.interrupted(parent)
+		}
+		if attempt == 3 ||
 			(result.Code != "prepare_failed" && result.Code != "request_failed" && result.Code != "incomplete_response") {
 			return result, err
 		}
@@ -138,9 +144,22 @@ func (a *Adapter) Acquire(ctx context.Context, id string, c definitions.Catalog,
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return result, ctx.Err()
+			return result.interrupted(parent)
 		}
 	}
+}
+
+// Only exhaustion of this catalog's budget is recoverable. A cancelled
+// publisher must stop, even if it was waiting for admission or a retry.
+func (r Result) interrupted(parent context.Context) (Result, error) {
+	if err := parent.Err(); err != nil {
+		return r, err
+	}
+	r.Code = "catalog_timeout"
+	r.SHA256, r.Counts = "", publisher.Counts{}
+	r.Attempt.Path = nil
+	r.Attempt.Failure = &r.Code
+	return r, nil
 }
 
 func (a *Adapter) acquire(ctx context.Context, id string, c definitions.Catalog, stage string) (Result, error) {
