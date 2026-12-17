@@ -118,6 +118,9 @@ func TestCatalogSelectionBeforeNetwork(t *testing.T) {
 	if err := runWithAcquirer(args, &out, &diagnostics, adapter); err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(diagnostics.String(), "Acquiring redump/psx/discs (1/1)") {
+		t.Fatal("missing progress for the active catalog", diagnostics.String())
+	}
 	if !strings.Contains(diagnostics.String(), "catalog redump/psx/discs: offline fixture") || !json.Valid(out.Bytes()) {
 		t.Fatal("diagnostics must be separate from JSON output", diagnostics.String(), out.String())
 	}

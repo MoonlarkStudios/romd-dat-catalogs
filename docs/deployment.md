@@ -11,12 +11,16 @@ identities. The separate public data repository
 stable paths, for example `redump/psx/discs.dat`. Git retains older versions.
 There is no automated trimming or history rewriting.
 
-Status (2026-09-06): the data repository's Pages site is live at
-https://moonlarkstudios.github.io/romd-dat-data/, with RSS at
-https://moonlarkstudios.github.io/romd-dat-data/feed.xml. It publishes only the
-hand-authored synthetic catalog. Daily metadata renewal is enabled; public
-PSX mirroring is enabled separately after deploying the reviewed tooling pin;
-see [the scoped redistribution qualification](redump-psx-qualification.md).
+The [live mirror](https://moonlarkstudios.github.io/romd-dat-data/) serves
+signed No-Intro and Redump catalogs and a synthetic fixture. The
+[feed](https://moonlarkstudios.github.io/romd-dat-data/feed.xml) announces
+changes. See [publication recovery](#publication-failure-and-pause) for a
+missed deployment and [monitoring](#independent-mirror-monitoring) for expiry alerts.
+
+## Initial synthetic migration (September 2026)
+
+The first rollout published only the hand-authored fixture. PSX mirroring
+followed [separate qualification](redump-psx-qualification.md).
 
 The [migration run](https://github.com/MoonlarkStudios/romd-dat-data/actions/runs/34016250699)
 and [ordinary unchanged run](https://github.com/MoonlarkStudios/romd-dat-data/actions/runs/34016317753)
@@ -131,8 +135,9 @@ Before deploying the cutover:
 1. Initialize the public data repository's `main` branch using
    `templates/data-repository/`, including `.github/workflows/publish.yml` and
    `.gitattributes`. The caller is pinned to the reviewed tooling implementation;
-   update both SHA pins together on future upgrades. Configure Pages to deploy
-   through GitHub Actions, and permit the pinned reusable workflow/actions.
+   update both SHA pins together on every upgrade. Include `actions: read` in
+   the caller so deployment can inspect the upload. Configure Pages to deploy
+   through GitHub Actions and permit the pinned reusable workflow and actions.
 2. Restore the existing online role keys into the data repository's
    `TUF_ONLINE_KEYS` repository secret from private custody. Preserve the exact
    committed public root chain. Rebuild deployed Go candidate readers for
@@ -168,12 +173,19 @@ runs create no Releases or recovery archives. Existing Releases remain intact
 for old references. Legacy `stage --release-base` supports local demo bundles
 only and is not called by this workflow.
 
-Every run checks in the same Go/toolchain environment, restores authenticated
-latest state, acquires/validates into staging, exports DATs, conditionally commits
-and pushes data, signs the index/feed, verifies public commit URLs, and deploys
-Pages. A final check verifies the deployed exact metadata version and restores
-latest state. A competing data push fails normally; retry the workflow. Never
-force-push or introduce remote checkpoints to resolve it.
+The preparation job restores authenticated state and logs each catalog as
+acquisition starts. Its 80-minute budget accommodates up to 32 sequential
+two-minute provider deadlines plus verification and staging. Provider pacing
+and the once-daily acquisition schedule stay unchanged. Preparation pushes
+changed DATs, signs the index and feed, verifies the public commit URLs and
+uploads the Pages artifact. The deployment job has its own 20-minute budget,
+read-only repository access and the permission to deploy Pages. It receives
+no signing key. Both jobs use the same pinned tooling commit.
+
+After deployment, the verifier checks the version, restores all DATs through
+the signed index and compares the authenticated index digest with the staged
+digest. Only then does it record the checkpoint in the job summary and log.
+If a concurrent data push wins, start a fresh publication. Never force-push.
 
 The data checkout includes history so `git count-objects -vH` in the run summary
 can expose stored-object growth. This is a measurement, not a storage budget or
@@ -183,7 +195,16 @@ or incremental patch format is introduced. Issue #12 tracks growth measurement.
 
 ## Independent mirror monitoring
 
-Run the signed reader's `monitor` command on an always-on host with a scheduler
+[Verify public DAT mirror](../.github/workflows/monitor.yml) runs in the tooling
+repository every three hours and on manual dispatch. It has read-only access
+and uses the same signed reader described below. Each runner starts with a
+fresh cache and confirms a transient failure after 30 seconds in that cache.
+A failed workflow alerts through GitHub Actions notifications. On a 12-hour
+expiry warning, check the latest data publication immediately. If the site
+still verifies, start a normal publication before the deadline.
+
+Both workflows depend on GitHub scheduling. To cover an Actions outage, run
+the signed reader's `monitor` command on an always-on host with a scheduler
 independent of GitHub Actions. It verifies the directory and fetches Genesis
 through the same TUF and DAT checks as ROMD. It needs public HTTPS access, the
 reviewed reader, the independently pinned public root, and a dedicated
@@ -244,9 +265,13 @@ pausing acquisition. Previously public DATs remain in Git history.
 Failures during restoration, signing, data push, public hash verification, or
 Pages deployment are visible Actions failures. DAT commits can precede a
 failed deployment. Ordinary acquisition can reuse unchanged DATs on retry.
-The Pages workflow gives the artifact listing a minute to catch up after
-upload and names the artifact for the workflow attempt. This mitigates the
-[artifact visibility delay in deploy-pages](https://github.com/actions/deploy-pages/issues/451).
+A separate deployment job waits up to a minute in backoff for the
+[Pages artifact listing](https://github.com/actions/deploy-pages/issues/451)
+to show the upload. The name includes the workflow attempt. Only a single,
+nonempty, unexpired artifact with the expected name and upload ID is
+eligible. On failure, inspect the upload and start a fresh publication.
+A deploy-only rerun cannot reuse the previous attempt's artifact.
+Run `bash scripts/test-wait-for-pages.sh` with jq for offline checks.
 Pages never advances before public documents are verified. Metadata versions
 advance by one from the authenticated restored version. A new independent
 publication starts at 1. Moving repositories or rerunning a failed job therefore
@@ -276,6 +301,11 @@ Recovery leaves the data branch untouched, including any DAT commits made by
 an acquisition whose deployment failed. It verifies the immutable files
 before deploying and uses the normal freshness checks afterward. Scheduled
 runs and consumer reads use current-time verification.
+
+After a successful recovery, dispatch an ordinary publication with empty
+inputs to resume acquisition. Confirm the next verified checkpoint advances
+again and check the provider summary. Manually dispatch the monitor to
+verify the directory, Genesis and the renewed expiry from a fresh runner.
 
 ### DAT-o-MATIC terms approval
 

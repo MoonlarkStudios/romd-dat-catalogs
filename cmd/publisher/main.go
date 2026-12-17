@@ -158,6 +158,7 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 			continue
 		}
 		stage := filepath.Join(stageRoot, fmt.Sprint(i))
+		fmt.Fprintf(errOut, "Acquiring %s (%d/%d)\n", id, i+1, len(active))
 		var attempt publisher.Attempt
 		switch c.Provider {
 		case "no-intro":
