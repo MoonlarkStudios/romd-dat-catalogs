@@ -255,6 +255,11 @@ Use the checkpoint recovery below if the metadata already expired.
 
 ## Publication failure and pause
 
+If No-Intro exhausts a catalog's two-minute deadline, the log records
+`catalog_timeout` and the batch continues. This includes time spent waiting
+for admission, request pacing and retry backoff. Caller cancellation, invalid
+configuration and local staging errors still stop the batch.
+
 Provider failures are signed as failed health while keeping the last document
 and its successful/change timestamps. Installed ROMD catalogs remain usable;
 the reader can return a retained artifact for new subscription or update review while current signed metadata and artifact integrity still verify. Refresh health remains visible separately. Missing artifacts and trust, expiry, or integrity failures still block acquisition. A paused existing PSX catalog
