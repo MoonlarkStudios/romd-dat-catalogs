@@ -139,6 +139,9 @@ func TestInitAndStageCLI(t *testing.T) {
 func TestCommandValidation(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {"unknown"}, {"init"}, {"stage", "--keys", "missing"}, {"restore", "--site", "http://example.invalid"},
+		{"prepare-renewal", "--site", "http://example.invalid", "--data-repository", "example/data"},
+		{"prepare-renewal", "--site", "https://example.invalid"},
+		{"prepare-renewal", "--bootstrap"},
 		{"catalogs"}, {"catalogs", "--site", "https://example.invalid", "--cache", "unused", "--out", "unused", "--catalog", "redump/psx/discs"},
 		{"monitor", "--site", "https://example.invalid", "--cache", "unused"},
 		{"monitor", "--bundle", "bundle", "--cache", "unused", "--catalog", "redump/psx/discs", "--name", "PSX"},
