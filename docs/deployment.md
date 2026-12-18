@@ -193,6 +193,44 @@ a precise GitHub quota reading. Also inspect current document sizes and actual
 change frequency before broader coverage. No cleanup engine, bounded history,
 or incremental patch format is introduced. Issue #12 tracks growth measurement.
 
+## Dedicated No-Intro acquisition
+
+The production caller sets `dedicated_no_intro` for routine acquisition.
+No-Intro uses a separate GitHub-hosted `macos-15` job because its network
+path differs from the Ubuntu publisher. This is an ephemeral hosted machine
+with no fixed egress address. The job receives read-only repository access,
+the catalog switches and the approved terms digest. It has no Pages environment,
+write permission or online signing keys. Keep the No-Intro switches and
+`NOINTRO_APPROVED_TERMS_SHA256` at repository scope.
+
+The collector verifies the current directory against the pinned root before
+using its cooldowns, then runs the same paced adapter and circuit breaker.
+It uploads a one-day artifact in the data repository containing the input
+files and a small manifest of their outcomes. The job logs and cookies stay
+out of the transfer. The Ubuntu job restores the signed state independently,
+downloads the exact artifact ID from this run, checks the manifest digest and
+requires the same prior publication version and active catalog selection.
+It verifies each digest and repeats No-Intro structure, identity and count
+validation before publication. It constructs paths and source URLs locally.
+An invalid handoff stops publication before signing. Individual acquisition
+failures retain prior artifacts and remain visible to the freshness monitor.
+
+For rollout or diagnosis, check that no provider run is active, then dispatch
+[Check No-Intro runner connectivity](../.github/workflows/qualify-acquisition.yml)
+on tooling `main`. It builds the reader on macOS, verifies the directory,
+checks published cooldowns and makes one anonymous Genesis page request.
+An HTTP 200 establishes reachability only. Verify all enabled acquisitions
+and the signed directory after deploying the pinned caller. Inspect the
+**Acquire No-Intro** job for transport details and the Ubuntu summary for
+final catalog health.
+
+If the macOS runner is unavailable, set the data repository variable
+`DAT_NOINTRO_DEDICATED=false` before the next normal acquisition to use
+Ubuntu with the same circuit breaker. Remove that override to restore
+separate acquisition. There is no automatic second sweep after a failed
+handoff. Metadata renewal and checkpoint recovery always bypass collection.
+Bootstrap and migration retain the original single-runner acquisition path.
+
 ## Metadata renewal
 
 The data caller runs normal acquisition once a day. A separate four-hour
