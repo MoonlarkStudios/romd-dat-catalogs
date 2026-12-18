@@ -56,6 +56,8 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 	f := flag.NewFlagSet("publisher", flag.ContinueOnError)
 	f.SetOutput(errOut)
 	output := f.String("output", "", "publication directory (required)")
+	collect := f.String("collect-no-intro", "", "export No-Intro inputs against this verified catalog.json")
+	receive := f.String("import-no-intro", "", "use a No-Intro batch instead of contacting the provider")
 	paused := f.Bool("paused", false, "pause all selected catalogs")
 	registryPath := f.String("definitions", "definitions", "reviewed definitions directory")
 	var active, pauses catalogFlags
@@ -68,6 +70,9 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 	selected := append(append(catalogFlags{}, active...), pauses...)
 	if *output == "" || (len(selected) == 0 && (f.NArg() != 1 || *paused)) || (len(selected) > 0 && f.NArg() != 0) {
 		return errors.New("usage: publisher --output DIR MANIFEST | --catalog ID [--catalog ID ...] [--pause-catalog ID] [--definitions DIR] [--paused]")
+	}
+	if (*collect != "" || *receive != "") && (len(selected) == 0 || *paused || (*collect != "" && *receive != "")) {
+		return errors.New("select exactly one transfer mode with explicit catalog flags")
 	}
 	if len(selected) > MaxSelectedCatalogs {
 		return fmt.Errorf("at most %d catalog selections are allowed", MaxSelectedCatalogs)
@@ -99,13 +104,23 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 		if _, ok := registry.Catalogs[id]; !ok {
 			return errors.New("unknown catalog selection")
 		}
+		if *collect != "" && registry.Catalogs[id].Provider != "no-intro" {
+			return errors.New("collection accepts only No-Intro catalogs")
+		}
 		if seen[id] {
 			return errors.New("duplicate catalog selection")
 		}
 		seen[id] = true
 	}
-	prior, err := publisher.LoadSnapshot(*output)
-	if err != nil {
+	var prior publisher.Snapshot
+	var collectionVersion int64
+	if *collect != "" {
+		index, err := readCollectionBase(*collect, registry)
+		if err != nil {
+			return err
+		}
+		prior, collectionVersion = index.Snapshot, index.Version
+	} else if prior, err = publisher.LoadSnapshot(*output); err != nil {
 		if _, stat := os.Stat(filepath.Join(*output, "current.json")); !errors.Is(stat, os.ErrNotExist) {
 			return err
 		}
@@ -139,6 +154,18 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 	}
 	defer os.RemoveAll(stageRoot)
 	var attempts []publisher.Attempt
+	if *receive != "" {
+		var ids []string
+		for _, id := range active {
+			if registry.Catalogs[id].Provider == "no-intro" {
+				ids = append(ids, id)
+			}
+		}
+		attempts, err = importBatch(*receive, *output, stageRoot, ids, registry, prior)
+		if err != nil {
+			return err
+		}
+	}
 	circuits := make(map[string]circuit)
 	for i, id := range selected {
 		c := registry.Catalogs[id]
@@ -148,6 +175,9 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 				failure := "publication_paused"
 				attempts = append(attempts, publisher.Attempt{CatalogID: id, ExpectedName: c.ExpectedName, SourceURL: sourceURL(c), Failure: &failure, RetryAt: old.RetryAt})
 			}
+			continue
+		}
+		if *receive != "" && c.Provider == "no-intro" {
 			continue
 		}
 		if retry := retryByProvider[c.Provider]; time.Now().Before(retry) {
@@ -217,6 +247,9 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 			}
 		}
 		attempts = append(attempts, attempt)
+	}
+	if *collect != "" {
+		return exportBatch(*output, collectionVersion, active, attempts)
 	}
 	if len(attempts) == 0 {
 		return writeSummary(out, prior)

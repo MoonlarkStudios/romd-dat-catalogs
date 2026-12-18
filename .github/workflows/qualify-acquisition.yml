@@ -1,0 +1,41 @@
+name: Check No-Intro runner connectivity
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dat-acquisition-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.repository == 'MoonlarkStudios/romd-dat-catalogs'
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: '2026.8.8'
+          cache: false
+      - run: mise run build
+      - name: Verify the public directory and check one anonymous selection page
+        run: |
+          set -euo pipefail
+          ./bin/distribution catalogs --root trust/1.root.json --cache .client-cache \
+            --site https://moonlarkstudios.github.io/romd-dat-data --out directory
+          id=$(jq -er '.["no-intro/genesis/standard"].providerSystemId' definitions/catalogs.json)
+          [[ "$id" =~ ^[1-9][0-9]{0,5}$ ]]
+          jq -e '.snapshot.catalogs | to_entries | all(.[];
+            (.key | startswith("no-intro/") | not) or .value.retryAt == null or
+            ((.value.retryAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) < now))' directory/catalog.json >/dev/null
+          curl --silent --show-error --max-time 30 --retry 0 --output /dev/null \
+            --user-agent 'ROMD-DAT-Catalogs/experimental (+https://github.com/MoonlarkStudios/romd-dat-catalogs)' \
+            -H 'Accept-Encoding: identity' --write-out '%{response_code} tcp=%{time_connect} tls=%{time_appconnect} total=%{time_total}\n' \
+            "https://datomatic.no-intro.org/index.php?page=download&op=dat&s=$id" | tee "$RUNNER_TEMP/status"
+          grep -q '^200 ' "$RUNNER_TEMP/status"

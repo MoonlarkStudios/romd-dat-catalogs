@@ -20,5 +20,6 @@ jobs:
           cache: false
       - run: mise run check
       - run: bash scripts/test-wait-for-pages.sh
+      - run: bash scripts/test-acquisition.sh
       - run: mise run smoke
       - run: git diff --check

@@ -36,6 +36,7 @@ jobs:
     uses: MoonlarkStudios/romd-dat-catalogs/.github/workflows/publish-synthetic.yml@d8346303334a775f74dedb304f64e284e338c978
     with:
       tooling_ref: 'd8346303334a775f74dedb304f64e284e338c978'
+      dedicated_no_intro: ${{ vars.DAT_NOINTRO_DEDICATED != 'false' }}
       # Only the daily schedule contacts providers. Other schedules check freshness.
       renewal: ${{ github.event_name == 'schedule' && github.event.schedule != '37 4 * * *' && 'if-due' || inputs.renewal || 'off' }}
       bootstrap: ${{ inputs.bootstrap || false }}
