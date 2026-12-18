@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/acquisition"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/definitions"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/publisher"
 )
@@ -49,19 +50,8 @@ func exportPending(raw []byte) bool {
 
 var number = regexp.MustCompile(`^[1-9][0-9]{0,5}$`)
 
-// ResponseDiagnostic contains only bounded structural metadata, never cookies, URLs or response text.
-type ResponseDiagnostic struct {
-	Attempt    int    `json:"attempt"`
-	Stage      string `json:"stage"`
-	Status     int    `json:"status"`
-	Bytes      int    `json:"bytes"`
-	BodySHA256 string `json:"bodySha256"`
-	PageKind   string `json:"pageKind,omitempty"`
-	Outcome    string `json:"outcome,omitempty"`
-}
-
 type Result struct {
-	Diagnostics []ResponseDiagnostic
+	Diagnostics []acquisition.ResponseDiagnostic
 	Attempt     publisher.Attempt
 	SHA256      string
 	Counts      publisher.Counts
@@ -120,7 +110,7 @@ func (a *Adapter) Acquire(parent context.Context, id string, c definitions.Catal
 	if err := os.Mkdir(stage, 0700); err != nil {
 		return Result{}, err
 	}
-	var diagnostics []ResponseDiagnostic
+	var diagnostics []acquisition.ResponseDiagnostic
 	for attempt := 1; ; attempt++ {
 		result, err := a.acquire(ctx, id, c, stage)
 		for i := range result.Diagnostics {
@@ -220,10 +210,12 @@ func (a *Adapter) acquire(ctx context.Context, id string, c definitions.Catalog,
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
 		a.next = time.Now().Add(a.gap)
-		diagnostic := ResponseDiagnostic{Stage: step}
+		diagnostic := acquisition.ResponseDiagnostic{Stage: step}
 		defer func() { r.Diagnostics = append(r.Diagnostics, diagnostic) }()
+		req, trace := acquisition.Track(req)
 		resp, err := client.Do(req)
 		if err != nil {
+			diagnostic.Transport = trace.Failure(err)
 			return nil, nil, "request_failed"
 		}
 		defer resp.Body.Close()
@@ -247,6 +239,9 @@ func (a *Adapter) acquire(ctx context.Context, id string, c definitions.Catalog,
 			return nil, resp, "size_limit"
 		}
 		b, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+		if err != nil {
+			diagnostic.Transport = trace.BodyFailure(err)
+		}
 		diagnostic.Bytes = len(b)
 		diagnostic.BodySHA256 = fmt.Sprintf("%x", sha256.Sum256(b))
 		if step != "download" && step != "terms_document" {

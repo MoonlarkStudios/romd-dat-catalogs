@@ -207,6 +207,13 @@ jobs:
           {
             printf '### Catalog acquisition result\n\n'
             jq -r '"\(.catalogs - .failed)/\(.catalogs) catalogs healthy. \(.failed) refreshes unavailable.\n", (.details | to_entries[] | select(.value.health != "healthy") | "- \(.key): refresh unavailable; " + (if .value.artifact then "last verified artifact retained" else "no artifact available" end))' publication-summary.json
+            jq -Rn -r '
+              [inputs | capture("^catalog (?<provider>[^/ ]+)/[^ ]+ response: (?<response>.+)$")
+               | .provider as $p | .response | fromjson | select(.transport)
+               | {provider: $p, stage, phase: .transport.phase, kind: .transport.kind, ms: .transport.elapsedMs}]
+              | group_by(.provider, .stage, .phase, .kind)[]
+              | "- \(.[0].provider) \(.[0].stage) / \(.[0].phase) / \(.[0].kind) — \(length) failed, max \(map(.ms) | max) ms"
+            ' publication-diagnostics.log
             printf '\nPublication success does not mean every upstream refresh succeeded.\n\n```json\n'
             cat publication-summary.json
             printf '\n```\n\nFailures preserve the last working artifact. New mirrors require recorded qualification.\n'

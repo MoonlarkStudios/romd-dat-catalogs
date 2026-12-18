@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -740,6 +741,31 @@ func TestCatalogDeadlineWhileWaitingForAdmission(t *testing.T) {
 		r, err := a.Acquire(context.Background(), "no-intro/snes/standard", catalog(), filepath.Join(t.TempDir(), "stage"))
 		if err != nil || r.Code != "catalog_timeout" || r.Attempt.Failure == nil || tr.requests != 0 {
 			t.Fatalf("admission deadline did not isolate the catalog: %+v, %v", r, err)
+		}
+	})
+}
+
+type stalledTransport struct{}
+
+func (stalledTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	httptrace.ContextClientTrace(req.Context()).ConnectStart("tcp", "private")
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestSelectionTransportTimeoutPerAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newAdapter("https://example.invalid", stalledTransport{}, requestGap)
+		start := time.Now()
+		r, err := a.Acquire(context.Background(), "no-intro/snes/standard", catalog(), filepath.Join(t.TempDir(), "stage"))
+		if err != nil || r.Code != "request_failed" || len(r.Diagnostics) != 3 || time.Since(start) != 105*time.Second {
+			t.Fatalf("unexpected retry behavior: %+v %v", r, err)
+		}
+		for i, d := range r.Diagnostics {
+			if d.Attempt != i+1 || d.Stage != "selection" || d.Status != 0 || d.Outcome != r.Code ||
+				d.Transport == nil || d.Transport.Phase != "connect" || d.Transport.Kind != "timeout" || d.Transport.ElapsedMS != 30000 {
+				t.Fatalf("attempt %d lost its transport evidence: %+v %+v", i+1, d, d.Transport)
+			}
 		}
 	})
 }

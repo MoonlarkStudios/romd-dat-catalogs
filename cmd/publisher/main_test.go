@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/acquisition"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/definitions"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/nointro"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/publisher"
@@ -108,7 +109,12 @@ func (a *captureAcquirer) Acquire(_ context.Context, c []redump.Catalog, _ strin
 	a.calls++
 	a.catalogs = c
 	failure := "offline fixture"
-	return []redump.Result{{Attempt: publisher.Attempt{CatalogID: c[0].ID, ExpectedName: c[0].ExpectedName, SourceURL: redump.SourceURL(c[0].System), Failure: &failure}}}, nil
+	return []redump.Result{{
+		Diagnostics: []acquisition.ResponseDiagnostic{{
+			Attempt: 1, Stage: "download", Transport: &acquisition.Failure{Phase: "tls", Kind: "timeout", ElapsedMS: 30000},
+		}},
+		Attempt: publisher.Attempt{CatalogID: c[0].ID, ExpectedName: c[0].ExpectedName, SourceURL: redump.SourceURL(c[0].System), Failure: &failure},
+	}}, nil
 }
 func TestCatalogSelectionBeforeNetwork(t *testing.T) {
 	adapter := &captureAcquirer{}
@@ -123,6 +129,9 @@ func TestCatalogSelectionBeforeNetwork(t *testing.T) {
 	}
 	if !strings.Contains(diagnostics.String(), "catalog redump/psx/discs: offline fixture") || !json.Valid(out.Bytes()) {
 		t.Fatal("diagnostics must be separate from JSON output", diagnostics.String(), out.String())
+	}
+	if !strings.Contains(diagnostics.String(), `"transport":{"phase":"tls","kind":"timeout","elapsedMs":30000}`) || strings.Contains(out.String(), "transport") {
+		t.Fatal("transport details should only go to stderr")
 	}
 	c := adapter.catalogs[0]
 	if adapter.calls != 1 || c.Platform != "psx" || c.System != "psx" || c.MinGames != 10000 || c.MinROMs != 50000 {
