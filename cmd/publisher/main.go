@@ -139,6 +139,7 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 	}
 	defer os.RemoveAll(stageRoot)
 	var attempts []publisher.Attempt
+	circuits := make(map[string]circuit)
 	for i, id := range selected {
 		c := registry.Catalogs[id]
 		old, exists := prior.Catalogs[id]
@@ -156,6 +157,14 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 			}
 			failure := "provider_backoff"
 			attempts = append(attempts, publisher.Attempt{CatalogID: id, ExpectedName: c.ExpectedName, SourceURL: sourceURL(c), Failure: &failure, RetryAt: &stamp})
+			continue
+		}
+		if circuits[c.Provider].open() {
+			fmt.Fprintf(errOut, "catalog %s: provider_circuit_open (skipped)\n", id)
+			if exists {
+				failure := publisher.CircuitOpen
+				attempts = append(attempts, publisher.Attempt{CatalogID: id, ExpectedName: c.ExpectedName, SourceURL: sourceURL(c), Failure: &failure})
+			}
 			continue
 		}
 		stage := filepath.Join(stageRoot, fmt.Sprint(i))
@@ -189,6 +198,11 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 				return err
 			}
 			fmt.Fprintf(errOut, "catalog %s response: %s\n", id, encoded)
+		}
+		state := circuits[c.Provider].observe(attempt, diagnostics)
+		circuits[c.Provider] = state
+		if state.open() {
+			fmt.Fprintf(errOut, "provider %s circuit open after %d consecutive catalogs (%s/%s)\n", c.Provider, state.consecutive, state.phase, state.kind)
 		}
 		if attempt.Failure != nil {
 			fmt.Fprintf(errOut, "catalog %s: %s\n", id, *attempt.Failure)

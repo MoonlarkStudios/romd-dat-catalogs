@@ -15,6 +15,20 @@ cooldown. Queued exports, changed forms and invalid documents are not retried.
 The workflow warns about partial acquisition failures even when signing and
 publication succeed.
 
+## Provider circuit breaker
+
+The publisher stops contacting a provider for the rest of a batch after two
+consecutive catalogs exhaust their attempts with the same DNS, TCP connect
+or TLS failure. An HTTP response, a different error, a queued export or an
+invalid document breaks the streak. Each provider has its own circuit. Normal
+Retry-After handling takes precedence and survives process restarts.
+
+Skipped entries appear in the acquisition summary. Published entries receive
+`provider_circuit_open` and retain the previous artifact, attempt time,
+successful check and content-change time. Unpublished entries stay unpublished.
+The next acquisition starts with a fresh circuit and uses the normal paced
+requests to check recovery. Metadata renewal makes no provider requests.
+
 ## Reading transport diagnostics
 
 Both adapters log a `transport` object on a failed HTTP exchange. Its `phase`
