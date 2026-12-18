@@ -18,6 +18,10 @@ import (
 const Format = "romd-dat-catalog-experimental-1"
 const Trust = "unsigned-development"
 
+// CircuitOpen means the provider could not be reached for preceding catalogs.
+// Never manufacture a request timestamp for a skipped catalog.
+const CircuitOpen = "provider_circuit_open"
+
 var catalogID = regexp.MustCompile(`^[a-z0-9]+([./-][a-z0-9]+)*$`)
 var objectPath = regexp.MustCompile(`^objects/[0-9a-f]{64}\.(dat|json|xml)$`)
 
@@ -270,6 +274,15 @@ func Publish(root string, attempts []Attempt, baseURL string, opt Options) (Snap
 		}
 		if c.Name != a.ExpectedName {
 			return empty, errors.New("registry identity changed; explicit migration required")
+		}
+		if a.Failure != nil && *a.Failure == CircuitOpen {
+			if !exists {
+				return empty, errors.New("cannot mark an unpublished catalog as skipped")
+			}
+			code := CircuitOpen
+			c.Health, c.Error = "failed", &code
+			s.Catalogs[a.CatalogID] = c
+			continue
 		}
 		c.LastAttempt = stamp
 		var raw []byte
