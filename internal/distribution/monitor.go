@@ -25,16 +25,17 @@ type MirrorPublication struct {
 }
 
 type MirrorReport struct {
-	CheckedAt           time.Time          `json:"checkedAt"`
-	CatalogID           string             `json:"catalogId"`
-	LastVerified        *MirrorPublication `json:"lastVerifiedPublication,omitempty"`
-	SecondsUntilExpiry  *int64             `json:"secondsUntilExpiry,omitempty"`
-	UpstreamHealth      string             `json:"upstreamHealth,omitempty"`
-	LastUpstreamSuccess *string            `json:"lastUpstreamSuccess,omitempty"`
-	Verified            bool               `json:"verified"`
-	ConsecutiveFailures int                `json:"consecutiveFailures"`
-	Failure             string             `json:"failure,omitempty"`
-	Alert               string             `json:"alert,omitempty"`
+	Providers           map[string]*ProviderFreshness `json:"providers,omitempty"`
+	CheckedAt           time.Time                     `json:"checkedAt"`
+	CatalogID           string                        `json:"catalogId"`
+	LastVerified        *MirrorPublication            `json:"lastVerifiedPublication,omitempty"`
+	SecondsUntilExpiry  *int64                        `json:"secondsUntilExpiry,omitempty"`
+	UpstreamHealth      string                        `json:"upstreamHealth,omitempty"`
+	LastUpstreamSuccess *string                       `json:"lastUpstreamSuccess,omitempty"`
+	Verified            bool                          `json:"verified"`
+	ConsecutiveFailures int                           `json:"consecutiveFailures"`
+	Failure             string                        `json:"failure,omitempty"`
+	Alert               string                        `json:"alert,omitempty"`
 }
 
 type mirrorState struct {
@@ -90,6 +91,7 @@ func probeMirror(root []byte, site, cache, catalogID, name string, metadataClien
 		return report
 	}
 	report.LastVerified = &MirrorPublication{Version: index.Version, Expires: timestamp.Expires}
+	report.Providers = providerFreshness(index, time.Now().UTC())
 	if catalog, ok := index.Snapshot.Catalogs[catalogID]; ok {
 		report.UpstreamHealth = catalog.Health
 		report.LastUpstreamSuccess = catalog.LastSuccessfulCheck

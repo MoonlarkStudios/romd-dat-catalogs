@@ -17,6 +17,8 @@ jobs:
     if: github.repository == 'MoonlarkStudios/romd-dat-catalogs' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      providers: ${{ steps.directory.outputs.providers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,3 +48,47 @@ jobs:
             if [ "$attempt" -eq 1 ]; then sleep 30; fi
           done
           exit 1
+      - name: Share only authenticated provider status
+        if: ${{ !cancelled() }}
+        id: directory
+        run: |
+          set -euo pipefail
+          if [ -s report.json ] && jq -e '.verified or .providers != null' report.json >/dev/null; then
+            echo "providers=$(jq -c '.providers // {}' report.json)" >> "$GITHUB_OUTPUT"
+          fi
+
+  freshness:
+    name: Check upstream freshness
+    needs: verify
+    if: ${{ !cancelled() && needs.verify.outputs.providers != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Report refresh failures and stale catalogs by provider
+        env:
+          PROVIDERS: ${{ needs.verify.outputs.providers }}
+        run: |
+          set -euo pipefail
+          if ! jq -e 'type == "object" and length > 0' <<< "$PROVIDERS" >/dev/null; then
+            echo '::error::The signed directory has no published provider catalogs.'
+            exit 1
+          fi
+          {
+            printf '### Upstream freshness\n\n'
+            jq -r 'def ids: if length > 0 then join(", ") else "none" end;
+              to_entries[] |
+              "#### \(.key)\n\n\(.value.active) active, \(.value.paused) paused. Oldest successful check: \(.value.oldestSuccess // "none").\n",
+              "Failed refreshes: \(.value.failed | ids)\n",
+              "Stale or missing checks: \(.value.stale | ids)\n"
+            ' <<< "$PROVIDERS"
+            printf 'See the data publisher acquisition summary and docs/deployment.md. Metadata renewal preserves these check times.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -r 'to_entries[] |
+            if .value.alert then
+              "::error title=DAT provider freshness::\(.key) \(.value.alert) — \(.value.failed | length)/\(.value.active) failed, \(.value.stale | length) stale"
+            elif (.value.failed | length) > 0 then
+              "::warning title=DAT refresh delayed::\(.key) — \(.value.failed | length)/\(.value.active) failed"
+            else empty end
+          ' <<< "$PROVIDERS"
+          jq -e 'all(.[]; .alert == null)' <<< "$PROVIDERS" >/dev/null

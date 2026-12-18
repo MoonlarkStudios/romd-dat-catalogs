@@ -227,6 +227,29 @@ A failed workflow alerts through GitHub Actions notifications. On a 12-hour
 expiry warning, inspect both acquisition and renewal runs. If the site still
 verifies, dispatch `renewal=if-due` before the deadline.
 
+The **Check upstream freshness** job uses the authenticated directory from
+that run. It makes no extra requests to providers. The summary lists failed
+and stale catalog IDs per provider. An upstream alert can occur while Genesis
+and the signed directory both verify.
+
+- `provider_refresh_failed` means every active catalog for that provider
+  failed its most recent acquisition. Investigate immediately, even if all
+  retained files are usable.
+- `stale_catalogs` means at least one active catalog has gone 36 hours
+  without a successful check. This allows twelve hours of scheduling slack
+  after the daily interval. Missing, malformed or future check times count
+  as stale. A recent partial failure produces a warning.
+- The monitor excludes explicitly paused catalogs, unpublished definitions
+  and the synthetic fixture. Without a currently authenticated directory it
+  reports no provider status. A verified directory with no provider catalogs
+  fails the production freshness check.
+
+Inspect the data workflow's last acquisition summary and
+[transport diagnostics](catalog-refresh-resilience.md#reading-transport-diagnostics).
+Respect provider cooldowns. Confirm recovery after a successful acquisition
+and the next monitor run. An unchanged DAT can pass a fresh check. Metadata
+renewal alone cannot clear the incident.
+
 Both workflows depend on GitHub scheduling. To cover an Actions outage, run
 the signed reader's `monitor` command on an always-on host with a scheduler
 independent of GitHub Actions. It verifies the directory and fetches Genesis
@@ -236,7 +259,7 @@ persistent cache. The cache retains TUF rollback protection and the last
 authenticated publication across runs.
 
 ```sh
-catalog-reader monitor --root /opt/romd-dat-mirror-monitor/1.root.json \
+catalog-reader monitor --check-providers --root /opt/romd-dat-mirror-monitor/1.root.json \
   --site https://moonlarkstudios.github.io/romd-dat-data \
   --cache /var/lib/romd-dat-mirror-monitor \
   --catalog no-intro/genesis/standard --name 'Sega - Mega Drive - Genesis'
@@ -246,11 +269,15 @@ Each run emits one JSON report. `verified` covers the current signed directory
 and the downloaded DAT. `lastVerifiedPublication` and `secondsUntilExpiry`
 describe the last authenticated directory when the current fetch fails.
 `upstreamHealth` and `lastUpstreamSuccess` come from the current signed catalog.
-A correctly signed retained DAT can verify while the provider's refresh is
-delayed.
+The `providers` object groups active and paused counts, failed IDs, stale IDs,
+the oldest valid success and any alert by provider. Freshness uses the signed
+`lastSuccessfulCheck` for each catalog. The `--check-providers` flag also exits
+nonzero on a provider alert or an empty verified provider set. Without it,
+the monitor still reports provider status and retains its mirror-only exit
+policy. The systemd template enables the flag.
 
 The reader retries transient HTTP errors within each run. An exhausted first
-check records a failure and exits successfully so a brief outage stays quiet.
+check records a mirror failure without sending a mirror alert.
 Two consecutive failed checks, authenticated expiry within 12 hours, or a TUF
 expiry rejection set `alert` and exit nonzero. The failure count stops at two
 and resets after successful verification. Configuration and cache I/O errors

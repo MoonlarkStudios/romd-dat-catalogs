@@ -3,7 +3,9 @@
 ROMD's DAT subscriptions use the complete catalogs from No-Intro and Redump.
 The publisher signs the directory and checks every referenced DAT before
 deployment. The [mirror check](.github/workflows/monitor.yml) verifies the
-directory and a Genesis DAT every three hours. See the
+directory and a Genesis DAT on a three-hour schedule. A separate job checks
+[provider freshness](docs/deployment.md#independent-mirror-monitoring) across
+all active catalogs using the same signed directory. See the
 [recovery procedure](docs/deployment.md#publication-failure-and-pause) if
 a publication misses its deadline.
 
