@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/acquisition"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/publisher"
 )
 
@@ -30,12 +31,13 @@ type Catalog struct {
 	MinGames, MinROMs                                                 int
 }
 type Result struct {
-	Catalog Catalog
-	Attempt publisher.Attempt
-	SHA256  string
-	Counts  publisher.Counts
-	Code    string
-	RetryAt time.Time
+	Diagnostics []acquisition.ResponseDiagnostic
+	Catalog     Catalog
+	Attempt     publisher.Attempt
+	SHA256      string
+	Counts      publisher.Counts
+	Code        string
+	RetryAt     time.Time
 }
 type Adapter struct {
 	origin   string
@@ -101,7 +103,12 @@ func (a *Adapter) acquire(ctx context.Context, catalogs []Catalog, stage string,
 		} else if ctx.Err() != nil {
 			r.Code = "cancelled"
 		} else {
-			raw, r.Code, r.RetryAt = a.fetch(ctx, r.Attempt.SourceURL)
+			var diagnostic acquisition.ResponseDiagnostic
+			raw, r.Code, r.RetryAt = a.fetch(ctx, r.Attempt.SourceURL, &diagnostic)
+			if diagnostic.Transport != nil {
+				diagnostic.Outcome = r.Code
+				r.Diagnostics = []acquisition.ResponseDiagnostic{diagnostic}
+			}
 			if r.Code == "rate_limited" || r.Code == "unavailable" {
 				stopped = true
 				cooldown = r.RetryAt
@@ -147,15 +154,18 @@ func (a *Adapter) acquire(ctx context.Context, catalogs []Catalog, stage string,
 	return results, nil
 }
 
-func (a *Adapter) fetch(ctx context.Context, source string) ([]byte, string, time.Time) {
+func (a *Adapter) fetch(ctx context.Context, source string, diagnostic *acquisition.ResponseDiagnostic) ([]byte, string, time.Time) {
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
 	if e != nil {
 		return nil, "request_failed", time.Time{}
 	}
 	req.Header.Set("User-Agent", "ROMD-DAT-Catalogs/experimental (+https://github.com/MoonlarkStudios/romd-dat-catalogs)")
 	req.Header.Set("Accept-Encoding", "identity")
+	*diagnostic = acquisition.ResponseDiagnostic{Attempt: 1, Stage: "download"}
+	req, trace := acquisition.Track(req)
 	response, e := a.client.Do(req)
 	if e != nil {
+		diagnostic.Transport = trace.Failure(e)
 		if ctx.Err() != nil {
 			return nil, "cancelled", time.Time{}
 		}
@@ -179,6 +189,8 @@ func (a *Adapter) fetch(ctx context.Context, source string) ([]byte, string, tim
 	}
 	raw, e := io.ReadAll(io.LimitReader(response.Body, publisher.MaxInput+1))
 	if e != nil {
+		diagnostic.Status, diagnostic.Bytes = response.StatusCode, len(raw)
+		diagnostic.Transport = trace.BodyFailure(e)
 		return nil, "incomplete_response", time.Time{}
 	}
 	if len(raw) > publisher.MaxInput {

@@ -12,10 +12,25 @@ No-Intro makes up to three attempts for `prepare_failed`, `request_failed` and
 use the same complete selection policy and shared five-second admission gate;
 retry backoffs are five and ten seconds. HTTP 429/503 retain their Retry-After
 cooldown. Queued exports, changed forms and invalid documents are not retried.
-Response diagnostics contain only attempt, fixed stage/page classification,
-status, byte count, SHA-256 and fixed outcome code. Cookies, form values, response
-text and redirect URLs are never logged. The workflow warns about partial
-acquisition failures even when signing and publication succeed.
+The workflow warns about partial acquisition failures even when signing and
+publication succeed.
+
+## Reading transport diagnostics
+
+Both adapters log a `transport` object on a failed HTTP exchange. Its `phase`
+records the last observed step, from connection acquisition (`connection`),
+DNS lookup (`dns`), TCP dial (`connect`), TLS handshake (`tls`) and request
+write (`write`) to waiting for headers (`headers`) or reading the body (`body`).
+A pooled connection can skip earlier steps. The phase identifies where to
+investigate and cannot establish why a provider was unreachable.
+
+Compare `kind` (`timeout`, `cancelled`, `not_found`, `refused`, `reset`,
+`unreachable`, `eof` or `error`) and `elapsedMs` across attempts.
+Elapsed time covers one request, excluding admission
+and backoff. A status of zero means no HTTP response was available. Check the
+acquisition summary for clusters, then inspect the matching catalog and attempt
+in the log. These diagnostics stay out of signed metadata. They omit raw errors,
+network addresses, URLs, cookies, form values and response text.
 
 ## N64 and SNES qualification, September 29, 2026 UTC
 

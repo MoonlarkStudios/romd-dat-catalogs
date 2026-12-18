@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/acquisition"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/definitions"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/nointro"
 	"github.com/MoonlarkStudios/romd-dat-catalogs/internal/publisher"
@@ -160,6 +161,7 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 		stage := filepath.Join(stageRoot, fmt.Sprint(i))
 		fmt.Fprintf(errOut, "Acquiring %s (%d/%d)\n", id, i+1, len(active))
 		var attempt publisher.Attempt
+		var diagnostics []acquisition.ResponseDiagnostic
 		switch c.Provider {
 		case "no-intro":
 			result, err := noIntro.Acquire(context.Background(), id, c, stage)
@@ -167,13 +169,7 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 				return err
 			}
 			attempt = result.Attempt
-			for _, diagnostic := range result.Diagnostics {
-				encoded, err := json.Marshal(diagnostic)
-				if err != nil {
-					return err
-				}
-				fmt.Fprintf(errOut, "catalog %s response: %s\n", id, encoded)
-			}
+			diagnostics = result.Diagnostics
 		case "redump":
 			results, err := adapter.Acquire(context.Background(), []redump.Catalog{{ID: id, System: c.ProviderSystemID, ExpectedName: c.ExpectedName, Platform: c.SystemID, Representation: c.Representation, PolicyVersion: "1", MinGames: c.Validation.MinimumGames, MinROMs: c.Validation.MinimumROMs}}, stage)
 			if err != nil {
@@ -183,8 +179,16 @@ func runWithAdapters(args []string, out, errOut io.Writer, adapter acquirer, noI
 				return errors.New("unexpected acquisition result count")
 			}
 			attempt = results[0].Attempt
+			diagnostics = results[0].Diagnostics
 		default:
 			return errors.New("unsupported provider")
+		}
+		for _, diagnostic := range diagnostics {
+			encoded, err := json.Marshal(diagnostic)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(errOut, "catalog %s response: %s\n", id, encoded)
 		}
 		if attempt.Failure != nil {
 			fmt.Fprintf(errOut, "catalog %s: %s\n", id, *attempt.Failure)

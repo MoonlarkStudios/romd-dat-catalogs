@@ -292,6 +292,10 @@ func TestCancellationDuringBodyAndAdmission(t *testing.T) {
 	if len(r) != 1 || r[0].Code != "incomplete_response" || r[0].Attempt.Path != nil {
 		t.Fatalf("cancelled body: %+v", r)
 	}
+	if len(r[0].Diagnostics) != 1 || r[0].Diagnostics[0].Status != 200 || r[0].Diagnostics[0].Transport == nil ||
+		r[0].Diagnostics[0].Transport.Phase != "body" || r[0].Diagnostics[0].Transport.Kind != "cancelled" {
+		t.Fatalf("missing body diagnostic: %+v", r[0].Diagnostics)
+	}
 }
 
 // A server-side Flush does not prove the client has received headers. Observe
