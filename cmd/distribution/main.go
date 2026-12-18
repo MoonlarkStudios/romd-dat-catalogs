@@ -200,6 +200,10 @@ func run(args []string) error {
 		id := fs.String("catalog", "", "exact stable catalog ID")
 		name := fs.String("name", "", "expected DAT header name")
 		out := fs.String("out", "", "new candidate directory")
+		var checkProviders bool
+		if args[0] == "monitor" {
+			fs.BoolVar(&checkProviders, "check-providers", false, "also exit nonzero for upstream freshness alerts")
+		}
 		if e := fs.Parse(args[1:]); e != nil {
 			return e
 		}
@@ -258,6 +262,9 @@ func run(args []string) error {
 			}
 			if report.Alert != "" {
 				return errors.New("signed mirror alert: " + report.Alert)
+			}
+			if checkProviders && report.HasProviderAlert() {
+				return errors.New("provider freshness alert: see providers in the monitor report")
 			}
 			return nil
 		}

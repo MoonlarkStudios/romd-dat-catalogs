@@ -1,5 +1,5 @@
 [Unit]
-Description=Verify the signed ROMD DAT mirror and Genesis catalog
+Description=Verify the signed ROMD DAT mirror, Genesis catalog and provider freshness
 Wants=network-online.target
 After=network-online.target
 
@@ -13,4 +13,4 @@ ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
 TimeoutStartSec=3min
-ExecStart=/opt/romd-dat-mirror-monitor/catalog-reader monitor --root /opt/romd-dat-mirror-monitor/1.root.json --site https://moonlarkstudios.github.io/romd-dat-data --cache ${STATE_DIRECTORY} --catalog no-intro/genesis/standard --name "Sega - Mega Drive - Genesis"
+ExecStart=/opt/romd-dat-mirror-monitor/catalog-reader monitor --check-providers --root /opt/romd-dat-mirror-monitor/1.root.json --site https://moonlarkstudios.github.io/romd-dat-data --cache ${STATE_DIRECTORY} --catalog no-intro/genesis/standard --name "Sega - Mega Drive - Genesis"
